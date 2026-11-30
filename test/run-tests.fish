@@ -469,6 +469,7 @@ begin
     env HOME=$fakehome fish $root/install.fish >/dev/null 2>&1
     set -l installed ok
     for rel in .local/share/gitignore-hashes/bin/gitignore-hashes.fish \
+            .local/bin/gitignore-hashes \
             .config/fish/functions/git.fish \
             .config/fish/functions/gh:engine-path.fish \
             .config/fish/functions/gh:run-engine.fish \
@@ -477,9 +478,11 @@ begin
         test -e "$fakehome/$rel"; or set installed missing
     end
     assert '23a installer creates all files' (test "$installed" = ok; and echo true; or echo false) "state=$installed"
+    assert '23a2 installer symlink points at engine' (test (path resolve "$fakehome/.local/bin/gitignore-hashes") = (path resolve "$fakehome/.local/share/gitignore-hashes/bin/gitignore-hashes.fish"); and echo true; or echo false) 'symlink target mismatch'
     env HOME=$fakehome fish $root/uninstall.fish >/dev/null 2>&1
     assert '23b uninstaller removes fish functions' (not test -e "$fakehome/.config/fish/functions/git.fish"; and echo true; or echo false) 'git.fish remained'
     assert '23c uninstaller removes engine' (not test -e "$fakehome/.local/share/gitignore-hashes/bin/gitignore-hashes.fish"; and echo true; or echo false) 'engine remained'
+    assert '23d uninstaller removes symlink' (not test -e "$fakehome/.local/bin/gitignore-hashes"; and echo true; or echo false) 'symlink remained'
     rm -rf $fakehome
 end
 

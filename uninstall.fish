@@ -6,12 +6,19 @@
 set -l src (path dirname (status filename))
 set -l fndir "$HOME/.config/fish/functions"
 set -l engine_dst "$HOME/.local/share/gitignore-hashes/bin/gitignore-hashes.fish"
+set -l bin_link "$HOME/.local/bin/gitignore-hashes"
 
 for name in git git-pin git-unpin git-hashes-refresh git-hashes-status 'gh:engine-path' 'gh:run-engine'
     if test -e "$fndir/$name.fish"
         rm -f "$fndir/$name.fish"
         echo "removed $fndir/$name.fish"
     end
+end
+# Only remove the PATH symlink if it still points at our engine; leave any
+# unrelated file/symlink the user placed there alone.
+if test -L "$bin_link"; and test (path resolve "$bin_link") = (path resolve "$engine_dst")
+    rm -f "$bin_link"
+    echo "removed $bin_link"
 end
 if test -e "$engine_dst"
     rm -f "$engine_dst"

@@ -1,5 +1,7 @@
 # gitignore-hashes
 
+Have you ever wanted to keep a local config file out of `git status` without adding it to `.gitignore` — so that the moment someone changes its contents, it shows right back up? Now you can.
+
 Hide untracked files from `git status` **only while their bytes match an approved hash** from a checked-in manifest. If a file's content matches none of the approved hashes, it stays visible as a normal untracked (`??`) file and is reported separately as an "unrecognized version". Manifest-listed paths can never be committed.
 
 ## Why plain Git cannot do this
@@ -25,6 +27,7 @@ fish install.fish
 This installs:
 
 - Engine → `~/.local/share/gitignore-hashes/bin/gitignore-hashes.fish`
+- Symlink → `~/.local/bin/gitignore-hashes` pointing at the engine, so the tool is available on `PATH` as `gitignore-hashes` (make sure `~/.local/bin` is in your `PATH`)
 - Fish functions → `~/.config/fish/functions/` (`git`, `git-pin`, `git-unpin`, `git-hashes-refresh`, `git-hashes-status`, and the shared `gh:engine-path` / `gh:run-engine` helpers)
 - Hooks → the global git template dir (`init.templateDir`, created as `~/.git-template` if unset)
 
@@ -36,7 +39,7 @@ To also install hooks into the current repo's `.git/hooks`:
 fish install.fish --install-hooks-here
 ```
 
-Run `git hashes install-check` (or `gitignore-hashes install-check`) to verify. `fish uninstall.fish` removes exactly what was installed (restoring backed-up hooks).
+Run `git hashes install-check` (or `gitignore-hashes install-check`) to verify. `fish uninstall.fish` removes exactly what was installed (including the `~/.local/bin/gitignore-hashes` symlink, restoring backed-up hooks).
 
 ## Manifest format
 

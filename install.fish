@@ -9,6 +9,7 @@
 #
 # Installs:
 #   engine  -> ~/.local/share/gitignore-hashes/bin/gitignore-hashes.fish
+#   symlink -> ~/.local/bin/gitignore-hashes -> engine
 #   fish fn -> ~/.config/fish/functions/{git,git-pin,git-unpin,
 #              git-hashes-refresh,git-hashes-status,gh:engine-path}.fish
 #   hooks   -> <global git template dir>/hooks/{pre-commit,post-checkout,
@@ -42,9 +43,35 @@ function gh:install-copy --argument-names from to label
     echo "installed $label -> $to"
 end
 
+# Create a symlink at $to pointing at $from. An existing symlink to the same
+# target is left alone; anything else requires --force, matching install-copy.
+function gh:install-link --argument-names from to label
+    if test -L $to
+        if test (path resolve $to) = (path resolve $from)
+            echo "$label already installed at $to"
+            return 0
+        end
+    end
+    if test -e $to; or test -L $to
+        if test "$force" != true
+            echo "install: $label already exists at $to (use --force to overwrite)" >&2
+            return 1
+        end
+        rm -f $to
+    end
+    mkdir -p (path dirname $to)
+    ln -s $from $to
+    echo "installed $label -> $to"
+end
+
 # 1. Engine
 set -l engine_dst "$HOME/.local/share/gitignore-hashes/bin/gitignore-hashes.fish"
 gh:install-copy "$src/bin/gitignore-hashes.fish" "$engine_dst" 'engine'
+or exit 1
+
+# 1b. Convenience symlink on PATH.
+set -l bin_link "$HOME/.local/bin/gitignore-hashes"
+gh:install-link "$engine_dst" "$bin_link" 'symlink'
 or exit 1
 
 # 2. Fish functions (including the shared resolver and runner).
