@@ -8,7 +8,10 @@ set -l fndir "$HOME/.config/fish/functions"
 set -l engine_dst "$HOME/.local/share/gitignore-hashes/bin/gitignore-hashes.fish"
 set -l bin_link "$HOME/.local/bin/gitignore-hashes"
 
-for name in git git-pin git-unpin git-hashes-refresh git-hashes-status 'gh:engine-path' 'gh:run-engine'
+# Keep the legacy pin/unpin names in this list so an upgrade from an older
+# install removes the functions that no longer exist.
+for name in git git-hashes-add git-hashes-remove git-hashes-refresh git-hashes-status \
+        'gh:engine-path' 'gh:run-engine' git-pin git-unpin
     if test -e "$fndir/$name.fish"
         rm -f "$fndir/$name.fish"
         echo "removed $fndir/$name.fish"

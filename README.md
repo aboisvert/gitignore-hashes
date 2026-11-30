@@ -28,7 +28,7 @@ This installs:
 
 - Engine → `~/.local/share/gitignore-hashes/bin/gitignore-hashes.fish`
 - Symlink → `~/.local/bin/gitignore-hashes` pointing at the engine, so the tool is available on `PATH` as `gitignore-hashes` (make sure `~/.local/bin` is in your `PATH`)
-- Fish functions → `~/.config/fish/functions/` (`git`, `git-pin`, `git-unpin`, `git-hashes-refresh`, `git-hashes-status`, and the shared `gh:engine-path` / `gh:run-engine` helpers)
+- Fish functions → `~/.config/fish/functions/` (`git`, `git-hashes-add`, `git-hashes-remove`, `git-hashes-refresh`, `git-hashes-status`, and the shared `gh:engine-path` / `gh:run-engine` helpers)
 - Hooks → the global git template dir (`init.templateDir`, created as `~/.git-template` if unset)
 
 It does **not** set `core.hooksPath` globally, which would clobber other hook systems. Existing template hooks are chained, not replaced. Restart fish (or `source ~/.config/fish/functions/git.fish`) after installing.
@@ -51,7 +51,7 @@ config/local.yml sha256:2cf24dba5fb0a...   # a second approved version
 
 - The header line is required; unknown versions are rejected.
 - Each data line has exactly two fields: a repo-relative path and `<algo>:<hex>`.
-- Supported algorithms: `sha256` (64 lowercase hex) and `sha1` (40 lowercase hex). Git's own object ID length depends on the repo's `extensions.objectFormat`; `git-pin` picks the right prefix automatically.
+- Supported algorithms: `sha256` (64 lowercase hex) and `sha1` (40 lowercase hex). Git's own object ID length depends on the repo's `extensions.objectFormat`; `git-hashes-add` picks the right prefix automatically.
 - Multiple hashes per path are allowed: the file is ignored if its hash matches **any** of them.
 - Inline comments (`# ...`) are allowed; full-line comments are allowed.
 - Duplicate `(path, hash)` lines are collapsed automatically.
@@ -65,8 +65,10 @@ config/local.yml sha256:2cf24dba5fb0a...   # a second approved version
 - `git add` / `git commit` — refresh first so stale excludes do not affect staging.
 - `git-hashes-refresh [--fail-on-drift] [--drift-to-stdout]` — regenerate the block and report drift. `--fail-on-drift` exits 2 if any drift exists (for CI).
 - `git-hashes-status` — show each manifest path with MATCH / DRIFT / missing and its current hash. Read-only.
-- `git-pin <path> [--dry-run]` — append the path's current hash to the manifest, then refresh. Refuses tracked paths.
-- `git-unpin <path>` — remove all hashes for a path, then refresh (the file reappears in `git status`).
+- `git-hashes-add [--replace] [--dry-run] [--quiet] [--] <path> ...` — approve the current hash of one or more files or directories, then refresh. Refuses tracked paths. By default a changed file gains an additional approved hash; `--replace` keeps only the current hash.
+- `git-hashes-remove [--dry-run] [--quiet] [--] <path> ...` — remove all hashes for one or more paths, then refresh (the files reappear in `git status`).
+
+See [`docs/add-remove-spec.md`](docs/add-remove-spec.md) for the full `add`/`remove` contract: path resolution, directory expansion, validation, output, and exit codes.
 
 ## Drift display
 
@@ -105,4 +107,4 @@ The labeled block goes to stderr, so `git status --porcelain` remains machine-pa
 fish test/run-tests.fish
 ```
 
-Integration tests create temporary repos and cover recognized/drifted/multi-hash files, commit safety (including multi-file commits), hook refresh, worktrees, exclude hygiene, tracked-path rejection, clean filters, malformed/empty manifests, duplicate collapsing, inline comments, metacharacter rejection, concurrency, symlinks, pin/unpin, `--fail-on-drift`/`--drift-to-stdout`, `status`, and the installer/uninstaller.
+Integration tests create temporary repos and cover recognized/drifted/multi-hash files, commit safety (including multi-file commits), hook refresh, worktrees, exclude hygiene, tracked-path rejection, clean filters, malformed/empty manifests, duplicate collapsing, inline comments, metacharacter rejection, concurrency, symlinks, multi-path `add`/`remove` (including directories, `--replace`, `--dry-run`, and batch errors), `--fail-on-drift`/`--drift-to-stdout`, `status`, and the installer/uninstaller.

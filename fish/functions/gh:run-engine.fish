@@ -1,4 +1,4 @@
-# Shared body for the git-pin / git-unpin / git-hashes-* shims.
+# Shared body for the git-hashes-* shims.
 # Usage: gh:run-engine <subcommand> [args...]
 function gh:run-engine --argument-names sub
     if not functions -q gh:engine-path

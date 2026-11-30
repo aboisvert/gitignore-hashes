@@ -10,10 +10,10 @@
 # Installs:
 #   engine  -> ~/.local/share/gitignore-hashes/bin/gitignore-hashes.fish
 #   symlink -> ~/.local/bin/gitignore-hashes -> engine
-#   fish fn -> ~/.config/fish/functions/{git,git-pin,git-unpin,
-#              git-hashes-refresh,git-hashes-status,gh:engine-path}.fish
+#   fish fn -> ~/.config/fish/functions/{git,git-hashes-add,git-hashes-remove,
+#              git-hashes-refresh,git-hashes-status,gh:engine-path,gh:run-engine}.fish
 #   hooks   -> <global git template dir>/hooks/{pre-commit,post-checkout,
-#              post-merge,post-rewrite}
+#              post-merge,post-rewrite,_refresh.fish}
 #
 # It never sets core.hooksPath globally (that would clobber other hooks).
 
@@ -77,7 +77,7 @@ or exit 1
 # 2. Fish functions (including the shared resolver and runner).
 set -l fndir "$HOME/.config/fish/functions"
 mkdir -p $fndir
-for name in git git-pin git-unpin git-hashes-refresh git-hashes-status \
+for name in git git-hashes-add git-hashes-remove git-hashes-refresh git-hashes-status \
         'gh:engine-path' 'gh:run-engine'
     gh:install-copy "$src/fish/functions/$name.fish" "$fndir/$name.fish" "function $name" $force
     or exit 1

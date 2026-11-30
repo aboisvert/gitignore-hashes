@@ -41,6 +41,7 @@ function newrepo
     set -l d (mktemp -d)
     pushd $d >/dev/null
     command git init -q
+    mkdir -p .git/info
     command git config user.email test@example.com
     command git config user.name test
     echo seed > seed.txt
@@ -193,16 +194,16 @@ begin
 end
 
 # ---------------------------------------------------------------------------
-# 6. tracked path refused by pin and by refresh validation
+# 6. tracked path refused by add and by refresh validation
 # ---------------------------------------------------------------------------
 begin
     set -l d (newrepo)
     echo trackeddata > tracked.yml
     command git add tracked.yml
     command git commit -qm tracked
-    set -l pinout (fish $engine pin tracked.yml 2>&1)
-    set -l pinrc $status
-    assert '6a pin refuses tracked path' (test $pinrc -ne 0; and echo true; or echo false) "rc=$pinrc out=$pinout"
+    set -l addout (fish $engine add tracked.yml 2>&1)
+    set -l addrc $status
+    assert '6a add refuses tracked path' (test $addrc -ne 0; and echo true; or echo false) "rc=$addrc out=$addout"
     # put a tracked path in the manifest manually; refresh should refuse
     echo 'tracked.yml sha1:0000000000000000000000000000000000000000' >> .gitignore-hashes
     set -l refreshout (fish $engine refresh 2>&1)
@@ -278,19 +279,24 @@ begin
 end
 
 # ---------------------------------------------------------------------------
-# 11. pin / unpin
+# 11. add / remove (basic single path)
 # ---------------------------------------------------------------------------
 begin
     set -l d (newrepo)
     echo pinned > pinned.yml
-    set -l out (fish $engine pin pinned.yml 2>&1)
-    assert '11a pin adds entry' (grep -q '^pinned.yml sha' .gitignore-hashes; and echo true; or echo false) "out=$out manifest="$(cat .gitignore-hashes)
+    set -l out (fish $engine add pinned.yml 2>&1)
+    set -l rc $status
+    assert '11a add reports success' (test $rc -eq 0; and string match -q '*added: pinned.yml*' $out; and echo true; or echo false) "rc=$rc out=$out"
+    assert '11b add writes entry' (grep -q '^pinned.yml sha' .gitignore-hashes; and echo true; or echo false) "manifest="(cat .gitignore-hashes)
     set -l p (command git status --porcelain=v1 | string match -r 'pinned.yml')
-    assert '11b pinned file ignored' (test -z "$p"; and echo true; or echo false) "porcelain=$p"
-    fish $engine unpin pinned.yml 2>/dev/null
-    assert '11c unpin removes entry' (not grep -q '^pinned.yml' .gitignore-hashes; and echo true; or echo false) 'entry remained'
+    assert '11c added file ignored' (test -z "$p"; and echo true; or echo false) "porcelain=$p"
+    fish $engine add pinned.yml >/dev/null 2>&1
+    set -l count (grep -c '^pinned.yml ' .gitignore-hashes)
+    assert '11d add is idempotent' (test "$count" -eq 1; and echo true; or echo false) "count=$count"
+    fish $engine remove pinned.yml >/dev/null 2>&1
+    assert '11e remove drops entry' (not grep -q '^pinned.yml' .gitignore-hashes; and echo true; or echo false) 'entry remained'
     set -l p2 (command git status --porcelain=v1 | string match -r '^\?\? pinned.yml')
-    assert '11d unpinned file reappears' (test -n "$p2"; and echo true; or echo false) "porcelain=$p2"
+    assert '11f removed file reappears' (test -n "$p2"; and echo true; or echo false) "porcelain=$p2"
     cleanup $d
 end
 
@@ -433,18 +439,18 @@ begin
 end
 
 # ---------------------------------------------------------------------------
-# 21. pin into a pre-existing 0-byte manifest adds the header
+# 21. add into a pre-existing 0-byte manifest adds the header
 # ---------------------------------------------------------------------------
 begin
     set -l d (newrepo)
     : > .gitignore-hashes
     echo hello > p.yml
-    fish $engine pin p.yml 2>/dev/null
+    fish $engine add p.yml 2>/dev/null
     set -l rc $status
-    assert '21a pin into empty manifest succeeds' (test $rc -eq 0; and echo true; or echo false) "rc=$rc"
-    assert '21b header present after pin' (grep -q '^# gitignore-hashes v1' .gitignore-hashes; and echo true; or echo false) "manifest="(cat .gitignore-hashes)
+    assert '21a add into empty manifest succeeds' (test $rc -eq 0; and echo true; or echo false) "rc=$rc"
+    assert '21b header present after add' (grep -q '^# gitignore-hashes v1' .gitignore-hashes; and echo true; or echo false) "manifest="(cat .gitignore-hashes)
     fish $engine refresh 2>/dev/null
-    assert '21c refresh works after pin' (test $status -eq 0; and echo true; or echo false) "rc=$status"
+    assert '21c refresh works after add' (test $status -eq 0; and echo true; or echo false) "rc=$status"
     cleanup $d
 end
 
@@ -454,9 +460,9 @@ end
 begin
     set -l d (newrepo)
     echo hi > 'a[b].yml'
-    set -l out (fish $engine pin 'a[b].yml' 2>&1)
+    set -l out (fish $engine add 'a[b].yml' 2>&1)
     set -l rc $status
-    assert '22a metachar path rejected by pin' (test $rc -ne 0; and string match -q '*metacharacter*' $out; and echo true; or echo false) "rc=$rc out=$out"
+    assert '22a metachar path rejected by add' (test $rc -ne 0; and string match -q '*metacharacter*' $out; and echo true; or echo false) "rc=$rc out=$out"
     cleanup $d
 end
 
@@ -473,6 +479,8 @@ begin
             .config/fish/functions/git.fish \
             .config/fish/functions/gh:engine-path.fish \
             .config/fish/functions/gh:run-engine.fish \
+            .config/fish/functions/git-hashes-add.fish \
+            .config/fish/functions/git-hashes-remove.fish \
             .git-template/hooks/pre-commit \
             .git-template/hooks/_refresh.fish
         test -e "$fakehome/$rel"; or set installed missing
@@ -484,6 +492,164 @@ begin
     assert '23c uninstaller removes engine' (not test -e "$fakehome/.local/share/gitignore-hashes/bin/gitignore-hashes.fish"; and echo true; or echo false) 'engine remained'
     assert '23d uninstaller removes symlink' (not test -e "$fakehome/.local/bin/gitignore-hashes"; and echo true; or echo false) 'symlink remained'
     rm -rf $fakehome
+end
+
+# ---------------------------------------------------------------------------
+# 24. add: several files in one call, duplicate args collapse
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo one > a.yml
+    echo two > b.yml
+    set -l out (fish $engine add a.yml b.yml ./a.yml 2>&1)
+    set -l rc $status
+    assert '24a multi-file add succeeds' (test $rc -eq 0; and echo true; or echo false) "rc=$rc out=$out"
+    set -l n (grep -c '^[ab].yml ' .gitignore-hashes)
+    assert '24b one line per file' (test "$n" -eq 2; and echo true; or echo false) "n=$n"
+    assert '24c summary printed' (string match -q '*add: 2 added, 0 already approved, 0 updated, 0 replaced, 0 errors*' $out; and echo true; or echo false) "out=$out"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 25. add drifted file: append keeps old hash; --replace keeps only current
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo v1 > d.yml
+    fish $engine add d.yml >/dev/null 2>&1
+    set -l h1 (hashof d.yml)
+    echo v2 > d.yml
+    set -l out (fish $engine add d.yml 2>&1)
+    set -l n (grep -c '^d.yml ' .gitignore-hashes)
+    assert '25a drifted add appends' (test "$n" -eq 2; and string match -q '*updated: d.yml*' $out; and echo true; or echo false) "n=$n out=$out"
+    echo v1 > d.yml
+    set -l p (command git status --porcelain=v1 | string match -r 'd.yml')
+    fish $engine refresh 2>/dev/null
+    set -l p (command git status --porcelain=v1 | string match -r 'd.yml')
+    assert '25b old version still approved' (test -z "$p"; and echo true; or echo false) "porcelain=$p"
+    echo v2 > d.yml
+    set -l out2 (fish $engine add --replace d.yml 2>&1)
+    set -l n2 (grep -c '^d.yml ' .gitignore-hashes)
+    assert '25c --replace leaves one entry' (test "$n2" -eq 1; and string match -q '*replaced: d.yml*' $out2; and echo true; or echo false) "n=$n2 out=$out2"
+    echo v1 > d.yml
+    fish $engine refresh 2>/dev/null
+    set -l p2 (command git status --porcelain=v1 | string match -r '^\?\? d.yml')
+    assert '25d replaced old version shows as drift' (test -n "$p2"; and echo true; or echo false) "porcelain=$p2"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 26. mixed batch: good path added, bad paths reported, exit 1
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo ok > good.yml
+    set -l out (fish $engine add good.yml missing.yml seed.txt 2>&1)
+    set -l rc $status
+    assert '26a mixed batch exits 1' (test $rc -eq 1; and echo true; or echo false) "rc=$rc"
+    assert '26b valid path still added' (grep -q '^good.yml ' .gitignore-hashes; and echo true; or echo false) "out=$out"
+    assert '26c missing reported' (string match -q '*missing.yml does not exist*' $out; and echo true; or echo false) "out=$out"
+    assert '26d tracked reported' (string match -q '*seed.txt is tracked*' $out; and echo true; or echo false) "out=$out"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 27. directory expansion
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    mkdir -p cfg/sub empty
+    echo a > cfg/a.yml
+    echo b > cfg/sub/b.yml
+    echo skip > cfg/skip.log
+    echo '*.log' > .gitignore
+    set -l out (fish $engine add cfg 2>&1)
+    assert '27a nested files added' (grep -q '^cfg/a.yml ' .gitignore-hashes; and grep -q '^cfg/sub/b.yml ' .gitignore-hashes; and echo true; or echo false) "out=$out"
+    assert '27b gitignored file skipped' (not grep -q 'skip.log' .gitignore-hashes; and echo true; or echo false) 'skip.log added'
+    echo a2 > cfg/a.yml
+    fish $engine add --replace cfg >/dev/null 2>&1
+    set -l n (grep -c '^cfg/a.yml ' .gitignore-hashes)
+    assert '27c hidden manifest file included on re-add' (test "$n" -eq 1; and grep -q (hashof cfg/a.yml) .gitignore-hashes; and echo true; or echo false) "n=$n"
+    set -l eout (fish $engine add empty 2>&1)
+    set -l erc $status
+    assert '27d empty directory errors' (test $erc -eq 1; and string match -q '*no files matched: empty*' $eout; and echo true; or echo false) "rc=$erc out=$eout"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 28. ordinary .gitignore match warns but still adds
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo '*.log' > .gitignore
+    echo x > noisy.log
+    set -l out (fish $engine add noisy.log 2>&1)
+    assert '28a redundant ignore warns' (string match -q '*ordinary ignore rule*' $out; and echo true; or echo false) "out=$out"
+    assert '28b still added' (grep -q '^noisy.log ' .gitignore-hashes; and echo true; or echo false) 'not added'
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 29. subdirectory cwd stores repo-relative path; -- allows dashed names
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    mkdir sub
+    echo s > sub/s.yml
+    echo dash > -dash.yml
+    pushd sub >/dev/null
+    fish $engine add s.yml ../-dash.yml >/dev/null 2>&1
+    fish $engine add -- ../-dash.yml >/dev/null 2>&1
+    popd >/dev/null
+    assert '29a cwd-relative stored root-relative' (grep -q '^sub/s.yml ' .gitignore-hashes; and echo true; or echo false) "manifest="(cat .gitignore-hashes)
+    assert '29b -- allows dash path' (grep -q '^-dash.yml ' .gitignore-hashes; and echo true; or echo false) "manifest="(cat .gitignore-hashes)
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 30. --dry-run and --quiet
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo dr > dry.yml
+    set -l before (cat .gitignore-hashes)
+    set -l out (fish $engine add --dry-run dry.yml 2>&1)
+    set -l after (cat .gitignore-hashes)
+    assert '30a dry-run leaves manifest' (test "$before" = "$after"; and string match -q '*would added: dry.yml*' $out; and echo true; or echo false) "out=$out"
+    set -l q (fish $engine add --quiet dry.yml 2>&1)
+    assert '30b quiet prints nothing' (test -z "$q"; and grep -q '^dry.yml ' .gitignore-hashes; and echo true; or echo false) "q=$q"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 31. remove: multiple paths, absent path warns, comments preserved
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo 1 > r1.yml
+    echo 2 > r2.yml
+    fish $engine add r1.yml r2.yml >/dev/null 2>&1
+    echo '# keep me' >> .gitignore-hashes
+    set -l out (fish $engine remove r1.yml r2.yml nope.yml 2>&1)
+    set -l rc $status
+    assert '31a remove multiple' (not grep -q '^r[12].yml' .gitignore-hashes; and test $rc -eq 0; and echo true; or echo false) "rc=$rc out=$out"
+    assert '31b absent path warns' (string match -q '*not in manifest: nope.yml*' $out; and echo true; or echo false) "out=$out"
+    assert '31c comments preserved' (grep -q '# keep me' .gitignore-hashes; and echo true; or echo false) 'comment lost'
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 32. pin / unpin are gone
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    fish $engine pin x >/dev/null 2>&1
+    set -l prc $status
+    fish $engine unpin x >/dev/null 2>&1
+    set -l urc $status
+    assert '32a pin/unpin rejected' (test $prc -eq 1 -a $urc -eq 1; and echo true; or echo false) "prc=$prc urc=$urc"
+    assert '32b old functions removed' (not test -e "$root/fish/functions/git-pin.fish"; and not test -e "$root/fish/functions/git-unpin.fish"; and echo true; or echo false) 'old files exist'
+    cleanup $d
 end
 
 echo ""
