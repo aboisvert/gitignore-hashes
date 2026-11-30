@@ -39,7 +39,7 @@ To also install hooks into the current repo's `.git/hooks`:
 fish install.fish --install-hooks-here
 ```
 
-Run `git hashes install-check` (or `gitignore-hashes install-check`) to verify. `fish uninstall.fish` removes exactly what was installed (including the `~/.local/bin/gitignore-hashes` symlink, restoring backed-up hooks).
+Run `gitignore-hashes install-check` to verify. `fish uninstall.fish` removes exactly what was installed (including the `~/.local/bin/gitignore-hashes` symlink, restoring backed-up hooks).
 
 ## Manifest format
 

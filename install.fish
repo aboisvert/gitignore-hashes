@@ -145,4 +145,4 @@ if test "$hooks_here" = true
     end
 end
 
-echo "install complete. Restart fish (or run: source $fndir/git.fish) and run 'git hashes install-check'."
+echo "install complete. Restart fish (or run: source $fndir/git.fish) and run 'gitignore-hashes install-check'."
