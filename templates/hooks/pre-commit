@@ -33,8 +33,9 @@ if test (count $manifest_paths) -eq 0
     exit 0
 end
 
-# Staged paths (NUL-separated for pathspec safety).
-set -l staged (command git diff --cached --name-only -z)
+# Staged paths. `-z` is NUL-separated; `string split0` is required because a
+# plain command substitution stops at the first NUL and would only see one path.
+set -l staged (command git diff --cached --name-only -z | string split0)
 set -l blocked
 for path in $staged
     test -n "$path"; or continue

@@ -185,7 +185,6 @@ begin
     assert '5b generated block present' (grep -q 'gitignore-hashes (generated' .git/info/exclude; and echo true; or echo false) 'no block'
     # idempotency: refresh again, block must not duplicate
     fish $engine refresh 2>/dev/null
-    set -l markers (grep -c 'BLOCK_BEGIN_MARKER' .git/info/exclude 2>/dev/null)
     set -l begins (grep -c '^# >>> gitignore-hashes' .git/info/exclude 2>/dev/null)
     assert '5c block not duplicated' (test "$begins" -eq 1; and echo true; or echo false) "begins=$begins"
     cleanup $d
@@ -303,6 +302,183 @@ begin
     set -l rc $status
     assert '12a bad sha256 rejected' (test $rc -ne 0; and string match -q '*invalid sha256*' $out; and echo true; or echo false) "rc=$rc out=$out"
     cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 13. pre-commit: multi-file commit must still block a listed path
+#     (regression for the -z / NUL-splitting bypass)
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo SECRET > secret.env
+    write-entry secret.env (hprefix (hashof secret.env))
+    echo harmless > aaa.txt
+    # aaa.txt sorts first; the listed path is second.
+    command git add aaa.txt secret.env
+    set -l out (fish $root/templates/hooks/pre-commit 2>&1)
+    set -l rc $status
+    assert '13a multi-file commit blocks listed path' (test $rc -ne 0; and echo true; or echo false) "rc=$rc out=$out"
+    assert '13b blocked path is named' (string match -q '*secret.env*' $out; and echo true; or echo false) "out=$out"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 14. pre-commit allows a commit with no listed path staged
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo SECRET > secret.env
+    write-entry secret.env (hprefix (hashof secret.env))
+    echo harmless > aaa.txt
+    command git add aaa.txt
+    fish $root/templates/hooks/pre-commit 2>/dev/null
+    set -l rc $status
+    assert '14a pre-commit allows unrelated commit' (test $rc -eq 0; and echo true; or echo false) "rc=$rc"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 15. post-merge / post-checkout hooks refresh the exclude block
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo hello > h.yml
+    write-entry h.yml (hprefix (hashof h.yml))
+    for hook in post-merge post-checkout post-rewrite
+        # Reset the block, then let the hook regenerate it.
+        printf '' > .git/info/exclude
+        env GITIGNORE_HASHES_ENGINE=$engine fish $root/templates/hooks/$hook 2>/dev/null
+        set -l p (command git status --porcelain=v1 | string match -r 'h.yml')
+        assert "15 $hook refresh hides approved file" (test -z "$p"; and echo true; or echo false) "porcelain=$p"
+    end
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 16. --fail-on-drift exits 2; --drift-to-stdout prints to stdout
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo hello > f.yml
+    write-entry f.yml (hprefix (hashof f.yml))
+    fish $engine refresh 2>/dev/null
+    echo changed > f.yml
+    fish $engine refresh --fail-on-drift 2>/dev/null
+    assert '16a --fail-on-drift exits 2' (test $status -eq 2; and echo true; or echo false) "rc=$status"
+    set -l out (fish $engine refresh --drift-to-stdout 2>/dev/null)
+    assert '16b --drift-to-stdout writes to stdout' (string match -q '*Unrecognized versions*' $out; and echo true; or echo false) "out=$out"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 17. status reports MATCH then DRIFT
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo hello > s.yml
+    write-entry s.yml (hprefix (hashof s.yml))
+    fish $engine refresh 2>/dev/null
+    set -l out1 (fish $engine status 2>&1)
+    assert '17a status reports MATCH' (string match -q '*s.yml: MATCH*' $out1; and echo true; or echo false) "out=$out1"
+    echo changed > s.yml
+    set -l out2 (fish $engine status 2>&1)
+    assert '17b status reports DRIFT' (string match -q '*s.yml: DRIFT*' $out2; and echo true; or echo false) "out=$out2"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 18. inline comments in the manifest are accepted
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo hello > c.yml
+    echo "c.yml "(hprefix (hashof c.yml))"  # local override" >> .gitignore-hashes
+    fish $engine refresh 2>/dev/null
+    set -l p (command git status --porcelain=v1 | string match -r 'c.yml')
+    assert '18a inline-comment entry accepted' (test -z "$p"; and echo true; or echo false) "porcelain=$p"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 19. empty manifest clears the block (documented: nothing hidden)
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo hello > e.yml
+    write-entry e.yml (hprefix (hashof e.yml))
+    fish $engine refresh 2>/dev/null
+    : > .gitignore-hashes
+    fish $engine refresh 2>/dev/null
+    set -l rc $status
+    set -l body (sed -n '/^# >>> gitignore-hashes/,/^# <<< gitignore-hashes/p' .git/info/exclude | grep -v '^#')
+    assert '19a empty manifest refresh succeeds' (test $rc -eq 0; and echo true; or echo false) "rc=$rc"
+    assert '19b empty manifest clears entries' (test -z "$body"; and echo true; or echo false) "body=$body"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 20. duplicate manifest entries are collapsed
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo hello > dup.yml
+    set -l h (hprefix (hashof dup.yml))
+    write-entry dup.yml $h
+    write-entry dup.yml $h
+    set -l out (fish $engine status 2>&1)
+    assert '20a duplicate entries collapse to one' (string match -q '*approved: 1 hashes*' $out; and echo true; or echo false) "out=$out"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 21. pin into a pre-existing 0-byte manifest adds the header
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    : > .gitignore-hashes
+    echo hello > p.yml
+    fish $engine pin p.yml 2>/dev/null
+    set -l rc $status
+    assert '21a pin into empty manifest succeeds' (test $rc -eq 0; and echo true; or echo false) "rc=$rc"
+    assert '21b header present after pin' (grep -q '^# gitignore-hashes v1' .gitignore-hashes; and echo true; or echo false) "manifest="(cat .gitignore-hashes)
+    fish $engine refresh 2>/dev/null
+    assert '21c refresh works after pin' (test $status -eq 0; and echo true; or echo false) "rc=$status"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 22. gitignore metacharacters in paths are rejected
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo hi > 'a[b].yml'
+    set -l out (fish $engine pin 'a[b].yml' 2>&1)
+    set -l rc $status
+    assert '22a metachar path rejected by pin' (test $rc -ne 0; and string match -q '*metacharacter*' $out; and echo true; or echo false) "rc=$rc out=$out"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 23. installer/uninstaller in an isolated HOME
+# ---------------------------------------------------------------------------
+begin
+    set -l fakehome (mktemp -d)
+    mkdir -p "$fakehome/.config/fish/functions"
+    env HOME=$fakehome fish $root/install.fish >/dev/null 2>&1
+    set -l installed ok
+    for rel in .local/share/gitignore-hashes/bin/gitignore-hashes.fish \
+            .config/fish/functions/git.fish \
+            .config/fish/functions/gh:engine-path.fish \
+            .config/fish/functions/gh:run-engine.fish \
+            .git-template/hooks/pre-commit \
+            .git-template/hooks/_refresh.fish
+        test -e "$fakehome/$rel"; or set installed missing
+    end
+    assert '23a installer creates all files' (test "$installed" = ok; and echo true; or echo false) "state=$installed"
+    env HOME=$fakehome fish $root/uninstall.fish >/dev/null 2>&1
+    assert '23b uninstaller removes fish functions' (not test -e "$fakehome/.config/fish/functions/git.fish"; and echo true; or echo false) 'git.fish remained'
+    assert '23c uninstaller removes engine' (not test -e "$fakehome/.local/share/gitignore-hashes/bin/gitignore-hashes.fish"; and echo true; or echo false) 'engine remained'
+    rm -rf $fakehome
 end
 
 echo ""

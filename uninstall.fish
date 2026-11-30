@@ -7,7 +7,7 @@ set -l src (path dirname (status filename))
 set -l fndir "$HOME/.config/fish/functions"
 set -l engine_dst "$HOME/.local/share/gitignore-hashes/bin/gitignore-hashes.fish"
 
-for name in git git-pin git-unpin git-hashes-refresh git-hashes-status 'gh:engine-path'
+for name in git git-pin git-unpin git-hashes-refresh git-hashes-status 'gh:engine-path' 'gh:run-engine'
     if test -e "$fndir/$name.fish"
         rm -f "$fndir/$name.fish"
         echo "removed $fndir/$name.fish"
@@ -21,7 +21,7 @@ rmdir "$HOME/.local/share/gitignore-hashes/bin" "$HOME/.local/share/gitignore-ha
 
 set -l templatedir (command git config --global --get init.templateDir 2>/dev/null)
 if test -n "$templatedir"; and test -d "$templatedir/hooks"
-    for hook in post-checkout post-merge post-rewrite
+    for hook in post-checkout post-merge post-rewrite _refresh.fish
         rm -f "$templatedir/hooks/$hook"
     end
     set -l pc "$templatedir/hooks/pre-commit"

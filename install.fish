@@ -47,18 +47,14 @@ set -l engine_dst "$HOME/.local/share/gitignore-hashes/bin/gitignore-hashes.fish
 gh:install-copy "$src/bin/gitignore-hashes.fish" "$engine_dst" 'engine'
 or exit 1
 
-# 2. Fish functions. gh:engine-path needs its own autoloadable file.
+# 2. Fish functions (including the shared resolver and runner).
 set -l fndir "$HOME/.config/fish/functions"
 mkdir -p $fndir
-for name in git git-pin git-unpin git-hashes-refresh git-hashes-status
+for name in git git-pin git-unpin git-hashes-refresh git-hashes-status \
+        'gh:engine-path' 'gh:run-engine'
     gh:install-copy "$src/fish/functions/$name.fish" "$fndir/$name.fish" "function $name"
     or exit 1
 end
-
-echo "function gh:engine-path" > "$fndir/gh:engine-path.fish"
-echo "    echo '$engine_dst'" >> "$fndir/gh:engine-path.fish"
-echo "end" >> "$fndir/gh:engine-path.fish"
-echo "installed function gh:engine-path -> $fndir/gh:engine-path.fish"
 
 # 3. Hooks into the global template dir.
 set -l templatedir (command git config --global --get init.templateDir 2>/dev/null)
@@ -69,6 +65,8 @@ if test -z "$templatedir"
 end
 set -l hookdir "$templatedir/hooks"
 mkdir -p $hookdir
+gh:install-copy "$src/templates/hooks/_refresh.fish" "$hookdir/_refresh.fish" 'hook _refresh.fish'
+or exit 1
 for hook in post-checkout post-merge post-rewrite
     gh:install-copy "$src/templates/hooks/$hook" "$hookdir/$hook" "hook $hook"
     or exit 1

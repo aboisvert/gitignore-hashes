@@ -1,11 +1,5 @@
 #!/usr/bin/env fish
 # Refresh content-based ignores when the manifest may have changed via rebase/amend.
-set -l root (command git rev-parse --show-toplevel 2>/dev/null)
-if test -z "$root"; or not test -f "$root/.gitignore-hashes"
-    exit 0
-end
-set -l engine "$HOME/.local/share/gitignore-hashes/bin/gitignore-hashes.fish"
-if test -x "$engine"
-    $engine refresh
-end
+set -l self (status filename)
+test -n "$self"; and source (path dirname $self)/_refresh.fish
 exit 0

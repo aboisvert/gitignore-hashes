@@ -13,7 +13,6 @@
 #   status              show manifest entries vs on-disk state (read-only)
 #   install-check       verify that hooks/functions are installed (advisory)
 
-set -l PROGRAM (status filename)
 set -g MANIFEST_NAME .gitignore-hashes
 set -g BLOCK_BEGIN '# >>> gitignore-hashes (generated; do not edit) >>>'
 set -g BLOCK_END   '# <<< gitignore-hashes <<<'
@@ -83,9 +82,9 @@ function gh:hash-path --argument-names root path
     echo $h
 end
 
-# Convert a git blob SHA-256 to our prefixed form. Git's object format may be
-# sha1 or sha256; we validate in the manifest parser and store whatever prefix
-# the repo uses, but our documented format is sha256.
+# Convert a bare git object ID to our prefixed form. The repo's object format
+# determines the length (sha1 = 40 hex, sha256 = 64 hex); the manifest stores
+# the same prefix so entries are self-describing.
 function gh:hash-to-prefixed --argument-names hexhash
     set -l len (string length -- $hexhash)
     switch $len
@@ -98,15 +97,57 @@ function gh:hash-to-prefixed --argument-names hexhash
     end
 end
 
+# Validate a repo-relative path used in the manifest. `where` is a human-facing
+# location (e.g. "manifest:12") used in error messages.
+function gh:validate-path --argument-names where path
+    if test -z "$path"
+        gh:die "$where: empty path"
+    end
+    if string match -q -- '/*' $path
+        gh:die "$where: absolute path not allowed: $path"
+    end
+    if string match -q -- '*..*' $path
+        gh:die "$where: path may not contain '..': $path"
+    end
+    # info/exclude uses pattern syntax; these characters would change meaning.
+    for meta in '*' '?' '[' ']' '!' '\\'
+        set -l stripped (string replace -a -- $meta '' $path)
+        if test (string length -- $stripped) -ne (string length -- $path)
+            gh:die "$where: path contains a gitignore metacharacter ($meta): $path"
+        end
+    end
+end
+
+# Print the accepted hashspecs for a path, one per line. Usage:
+#   gh:hashes-for-path <path> <entry> [<entry> ...]
+function gh:hashes-for-path --argument-names path
+    set -l entries $argv[2..-1]
+    printf '%s\n' $entries | string match -r "^"(string escape --style=regex -- $path)"\t.*" | string replace -r '^[^\t]*\t' ''
+end
+
+# Return 0 if the bare hex `actual` matches any hashspec's hex part.
+#   gh:hash-matches <actual-hex> <hashspec> [<hashspec> ...]
+function gh:hash-matches --argument-names actual
+    for hashspec in $argv[2..-1]
+        set -l parts (string split -m 1 -- ':' $hashspec)
+        if test (count $parts) -eq 2; and test "$parts[2]" = "$actual"
+            return 0
+        end
+    end
+    return 1
+end
+
 # ---------------------------------------------------------------------------
 # manifest parsing
 # ---------------------------------------------------------------------------
 
-# Output format: lines of "path<TAB>hash" for every manifest entry.
+# Output format: lines of "path<TAB>hash" for every manifest entry, with
+# duplicate (path, hash) pairs collapsed.
 function gh:parse-manifest --argument-names manifest
     test -f $manifest; or return 0
 
     set -l seen_header false
+    set -l seen
     set -l lineno 0
 
     while read -l line
@@ -138,13 +179,7 @@ function gh:parse-manifest --argument-names manifest
         set -l path $fields[1]
         set -l hashspec $fields[2]
 
-        # Path validation.
-        if string match -q -- '/*' $path
-            gh:die "$manifest:$lineno: absolute path not allowed: $path"
-        end
-        if string match -q -- '*..*' $path
-            gh:die "$manifest:$lineno: path may not contain '..': $path"
-        end
+        gh:validate-path "$manifest:$lineno" $path
 
         # Hash validation: <algo>:<hex>, 40 or 64 hex chars.
         set -l parts (string split -m 1 -- ':' $hashspec)
@@ -166,7 +201,12 @@ function gh:parse-manifest --argument-names manifest
                 gh:die "$manifest:$lineno: unknown hash algorithm: $algo"
         end
 
-        echo "$path$TAB$hashspec"
+        set -l key "$path$TAB$hashspec"
+        if contains -- $key $seen
+            continue
+        end
+        set -a seen $key
+        echo $key
     end < $manifest
 end
 
@@ -192,6 +232,39 @@ function gh:lock-release --argument-names lockdir
     test -n "$lockdir"; and rmdir $lockdir 2>/dev/null
 end
 
+# Emit `exclude` with any generated block removed. Fails on malformed markers.
+function gh:strip-block --argument-names exclude
+    set -l in_block false
+    set -l seen_block false
+    while read -l line
+        if test "$line" = "$BLOCK_BEGIN"
+            if test "$seen_block" = true
+                echo "gitignore-hashes: duplicate generated block in $exclude" >&2
+                return 1
+            end
+            set seen_block true
+            set in_block true
+            continue
+        end
+        if test "$line" = "$BLOCK_END"
+            if test "$in_block" != true
+                echo "gitignore-hashes: stray end marker in $exclude" >&2
+                return 1
+            end
+            set in_block false
+            continue
+        end
+        if test "$in_block" != true
+            echo $line
+        end
+    end < $exclude
+    if test "$in_block" = true
+        echo "gitignore-hashes: unterminated generated block in $exclude" >&2
+        return 1
+    end
+    return 0
+end
+
 function gh:write-exclude --argument-names exclude ignorefile
     # A repo initialized from a minimal template may not have .git/info yet.
     mkdir -p (path dirname $exclude)
@@ -200,7 +273,6 @@ function gh:write-exclude --argument-names exclude ignorefile
     set -l lockdir (gh:lock-acquire $exclude)
     or return 1
 
-    # Build the new content in a temp file in the same directory, then mv.
     set -l dir (path dirname $exclude)
     set -l tmp (mktemp "$dir/.gitignore-hashes.XXXXXX")
     if test -z "$tmp"
@@ -208,73 +280,26 @@ function gh:write-exclude --argument-names exclude ignorefile
         gh:die 'mktemp failed'
     end
 
-    set -l status_code 0
-
+    # Strip any previous block, then append a fresh one.
+    set -l ok true
     if test -f $exclude
-        set -l in_block false
-        set -l found_begin false
-        set -l found_end false
-        while read -l line
-            if test "$line" = "$BLOCK_BEGIN"
-                if test "$in_block" = true
-                    echo "gitignore-hashes: duplicate generated block in $exclude" >&2
-                    set status_code 1
-                    break
-                end
-                set in_block true
-                set found_begin true
-                echo $line >> $tmp
-                # Replace block contents with the new ignore list.
-                while read -l ignoreline
-                    echo $ignoreline >> $tmp
-                end < $ignorefile
-                continue
-            end
-            if test "$line" = "$BLOCK_END"
-                if test "$in_block" != true
-                    echo "gitignore-hashes: stray end marker in $exclude" >&2
-                    set status_code 1
-                    break
-                end
-                set in_block false
-                set found_end true
-                echo $line >> $tmp
-                continue
-            end
-            if test "$in_block" != true
-                echo $line >> $tmp
-            end
-        end < $exclude
-
-        if test $status_code -eq 0
-            if test "$found_begin" != true; and test "$found_end" != true
-                # No block at all: append one.
-                echo '' >> $tmp
-                echo $BLOCK_BEGIN >> $tmp
-                while read -l ignoreline
-                    echo $ignoreline >> $tmp
-                end < $ignorefile
-                echo $BLOCK_END >> $tmp
-            else if test "$found_begin" != "$found_end"
-                echo "gitignore-hashes: mismatched generated block markers in $exclude" >&2
-                set status_code 1
-            end
+        if not gh:strip-block $exclude > $tmp
+            set ok false
         end
-    else
+    end
+
+    if test "$ok" = true
         echo $BLOCK_BEGIN >> $tmp
         while read -l ignoreline
             echo $ignoreline >> $tmp
         end < $ignorefile
         echo $BLOCK_END >> $tmp
-    end
-
-    if test $status_code -eq 0
         mv -f $tmp $exclude
     else
         rm -f $tmp
     end
     gh:lock-release $lockdir
-    return $status_code
+    test "$ok" = true
 end
 
 # ---------------------------------------------------------------------------
@@ -303,11 +328,9 @@ function gh:cmd-refresh
     or return 1
 
     set -l ignorefile (mktemp)
-    set -l driftfile (mktemp)
-    set -l driftcount 0
+    set -l driftlines
 
-    # Group hashes by path using a simple associative list: path<TAB>hash.
-    # For every distinct path, hash the file and compare against all accepted.
+    # One hash check per distinct path; compare against all accepted hashes.
     set -l paths (printf '%s\n' $entries | string replace -r '\t.*$' '' | sort -u)
     for path in $paths
         test -n "$path"; or continue
@@ -331,23 +354,12 @@ function gh:cmd-refresh
             gh:warn "cannot hash $path"
             continue
         end
-        set -l prefixed (gh:hash-to-prefixed $actual)
 
-        set -l accepted (printf '%s\n' $entries | string match -r "^"(string escape --style=regex -- $path)"\t.*" | string replace -r '^[^\t]*\t' '')
-        set -l matched false
-        for hashspec in $accepted
-            set -l parts (string split -m 1 -- ':' $hashspec)
-            if test (count $parts) -eq 2; and test "$parts[2]" = "$actual"
-                set matched true
-                break
-            end
-        end
-
-        if test "$matched" = true
+        set -l accepted (gh:hashes-for-path $path $entries)
+        if gh:hash-matches $actual $accepted
             echo $path >> $ignorefile
         else
-            set driftcount (math $driftcount + 1)
-            echo "$path$TAB$prefixed$TAB(approved: "(count $accepted)" hashes)" >> $driftfile
+            set -a driftlines "  $path  "(gh:hash-to-prefixed $actual)"  (approved: "(count $accepted)" hashes)"
         end
     end
 
@@ -356,22 +368,16 @@ function gh:cmd-refresh
     or return 1
     rm -f $ignorefile
 
-    if test $driftcount -gt 0
-        set -l report "Unrecognized versions (content does not match any approved hash):"
-        while read -l path hashspec note
-            set report "$report\n  $path  $hashspec  $note"
-        end < $driftfile
+    if test (count $driftlines) -gt 0
         if test "$drift_to_stdout" = true
-            echo -e $report
+            printf '%s\n' 'Unrecognized versions (content does not match any approved hash):' $driftlines
         else
-            echo -e $report >&2
+            printf '%s\n' 'Unrecognized versions (content does not match any approved hash):' $driftlines >&2
         end
         if test "$fail_on_drift" = true
-            rm -f $driftfile
-            exit 2
+            return 2
         end
     end
-    rm -f $driftfile
     return 0
 end
 
@@ -402,6 +408,8 @@ function gh:cmd-pin
     set -l manifest (gh:manifest-path $root)
     set -l fullpath "$root/$path"
 
+    gh:validate-path $MANIFEST_NAME $path
+
     # Refuse tracked paths.
     pushd $root >/dev/null
     gh:git ls-files --error-unmatch -- $path >/dev/null 2>&1
@@ -418,12 +426,15 @@ function gh:cmd-pin
     or gh:die "cannot hash $path"
     set -l prefixed (gh:hash-to-prefixed $hash)
 
-    # Avoid duplicate entries.
+    # Validate any existing manifest up front so we never append to garbage.
+    set -l entries
     if test -f $manifest
-        if gh:parse-manifest $manifest | string match -r "^"(string escape --style=regex -- $path)"\t.*" | string replace -r '^[^\t]*\t' '' | string match -q -- $prefixed
-            echo "already pinned: $path $prefixed"
-            return 0
-        end
+        set entries (gh:parse-manifest $manifest)
+    end
+    set -l accepted (gh:hashes-for-path $path $entries)
+    if gh:hash-matches $hash $accepted
+        echo "already pinned: $path $prefixed"
+        return 0
     end
 
     if test "$dry_run" = true
@@ -431,8 +442,9 @@ function gh:cmd-pin
         return 0
     end
 
-    if not test -f $manifest
-        echo '# gitignore-hashes v1' > $manifest
+    # Ensure the header exists, including for a pre-existing empty file.
+    if not test -s $manifest
+        printf '# gitignore-hashes v1\n' > $manifest
     end
     echo "$path $prefixed" >> $manifest
     echo "pinned: $path $prefixed"
@@ -473,7 +485,7 @@ function gh:cmd-status
     for path in $paths
         test -n "$path"; or continue
         set -l fullpath "$root/$path"
-        set -l accepted (printf '%s\n' $entries | string match -r "^"(string escape --style=regex -- $path)"\t.*" | string replace -r '^[^\t]*\t' '')
+        set -l accepted (gh:hashes-for-path $path $entries)
         if not test -e $fullpath; and not test -L $fullpath
             echo "$path: missing (approved: "(count $accepted)" hashes)"
             continue
@@ -481,12 +493,8 @@ function gh:cmd-status
         set -l hash (gh:hash-path $root $path)
         set -l prefixed (gh:hash-to-prefixed $hash)
         set -l state DRIFT
-        for hashspec in $accepted
-            set -l parts (string split -m 1 -- ':' $hashspec)
-            if test (count $parts) -eq 2; and test "$parts[2]" = "$hash"
-                set state MATCH
-                break
-            end
+        if gh:hash-matches $hash $accepted
+            set state MATCH
         end
         echo "$path: $state $prefixed (approved: "(count $accepted)" hashes)"
     end

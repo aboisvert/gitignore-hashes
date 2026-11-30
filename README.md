@@ -25,7 +25,7 @@ fish install.fish
 This installs:
 
 - Engine → `~/.local/share/gitignore-hashes/bin/gitignore-hashes.fish`
-- Fish functions → `~/.config/fish/functions/` (`git`, `git-pin`, `git-unpin`, `git-hashes-refresh`, `git-hashes-status`, `gh:engine-path`)
+- Fish functions → `~/.config/fish/functions/` (`git`, `git-pin`, `git-unpin`, `git-hashes-refresh`, `git-hashes-status`, and the shared `gh:engine-path` / `gh:run-engine` helpers)
 - Hooks → the global git template dir (`init.templateDir`, created as `~/.git-template` if unset)
 
 It does **not** set `core.hooksPath` globally, which would clobber other hook systems. Existing template hooks are chained, not replaced. Restart fish (or `source ~/.config/fish/functions/git.fish`) after installing.
@@ -51,7 +51,9 @@ config/local.yml sha256:2cf24dba5fb0a...   # a second approved version
 - Supported algorithms: `sha256` (64 lowercase hex) and `sha1` (40 lowercase hex). Git's own object ID length depends on the repo's `extensions.objectFormat`; `git-pin` picks the right prefix automatically.
 - Multiple hashes per path are allowed: the file is ignored if its hash matches **any** of them.
 - Inline comments (`# ...`) are allowed; full-line comments are allowed.
-- Rejected: absolute paths, `..` in paths, malformed hashes, duplicate entries, and **tracked paths** (the tool is only for untracked files).
+- Duplicate `(path, hash)` lines are collapsed automatically.
+- An empty manifest (or a manifest with only comments) is valid and hides nothing; refresh clears the generated block.
+- Rejected: absolute paths, `..` in paths, malformed hashes, gitignore metacharacters in paths (`* ? [ ] ! \`), and **tracked paths** (the tool is only for untracked files).
 - Paths containing spaces are not supported in v1.
 
 ## Commands
@@ -92,6 +94,7 @@ The labeled block goes to stderr, so `git status --porcelain` remains machine-pa
 - Drift only refreshes when a wrapper command or hook runs. A pure file edit followed by `command git status` will show the stale state.
 - No caching in v1: every listed file is hashed on each refresh. Fine for a handful of files; an mtime/size cache with `--no-cache` is planned.
 - Paths with spaces are unsupported in v1.
+- When the installer chains the guard after an existing `pre-commit` hook, that hook runs first; if it exits early without reaching the appended guard, the guard does not run. Prepend the guard manually if your existing hook can exit early.
 
 ## Tests
 
@@ -99,4 +102,4 @@ The labeled block goes to stderr, so `git status --porcelain` remains machine-pa
 fish test/run-tests.fish
 ```
 
-Integration tests create temporary repos and cover recognized/drifted/multi-hash files, commit safety, worktrees, exclude hygiene, tracked-path rejection, clean filters, malformed manifests, concurrency, symlinks, pin/unpin, and hash validation.
+Integration tests create temporary repos and cover recognized/drifted/multi-hash files, commit safety (including multi-file commits), hook refresh, worktrees, exclude hygiene, tracked-path rejection, clean filters, malformed/empty manifests, duplicate collapsing, inline comments, metacharacter rejection, concurrency, symlinks, pin/unpin, `--fail-on-drift`/`--drift-to-stdout`, `status`, and the installer/uninstaller.
