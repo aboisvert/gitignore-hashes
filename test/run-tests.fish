@@ -13,6 +13,8 @@ if set -q GITIGNORE_HASHES_ENGINE
     set engine $GITIGNORE_HASHES_ENGINE
 end
 
+# All git commands go through `command git` on purpose: tests must exercise the
+# real git even when the fish git wrapper happens to be loaded in this shell.
 set -g pass 0
 set -g fail 0
 

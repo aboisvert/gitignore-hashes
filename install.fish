@@ -73,6 +73,9 @@ for hook in post-checkout post-merge post-rewrite
 end
 
 # pre-commit may already exist in the template: chain rather than replace.
+# Append the guard's path rather than sourcing it: an existing hook may be
+# written in another shell, and invoking the path works in any of them.
+# Keep a .bak so uninstall.fish can restore the original hook exactly.
 set -l pc "$hookdir/pre-commit"
 if test -e $pc; and test "$force" != true
     # If it is not already ours, append a call to our guard.
@@ -88,6 +91,8 @@ else
 end
 
 # 4. Optional: install hooks into current repo, chaining existing ones.
+# The global template only affects repos created *after* it is configured,
+# so already-existing repos need their hooks copied in explicitly.
 if test "$hooks_here" = true
     set -l repo (command git rev-parse --git-dir 2>/dev/null)
     if test -z "$repo"
@@ -96,6 +101,8 @@ if test "$hooks_here" = true
         set -l repo_hooks "$repo/hooks"
         mkdir -p $repo_hooks
         for hook in post-checkout post-merge post-rewrite
+            # Best effort: a repo hook we cannot overwrite must not abort the
+            # rest of the installation.
             gh:install-copy "$src/templates/hooks/$hook" "$repo_hooks/$hook" "repo hook $hook"
             or true
         end

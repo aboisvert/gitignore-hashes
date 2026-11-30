@@ -1,5 +1,7 @@
 #!/usr/bin/env fish
 # Refresh content-based ignores when the manifest may have changed via checkout.
+# Thin wrapper: git invokes hooks by path with no arguments, so source the
+# shared body from the same directory rather than duplicating it here.
 set -l self (status filename)
 test -n "$self"; and source (path dirname $self)/_refresh.fish
 exit 0

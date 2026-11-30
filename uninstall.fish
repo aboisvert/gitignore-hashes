@@ -17,8 +17,12 @@ if test -e "$engine_dst"
     rm -f "$engine_dst"
     echo "removed $engine_dst"
 end
+# Best effort: leave directories in place if the user put other files there.
 rmdir "$HOME/.local/share/gitignore-hashes/bin" "$HOME/.local/share/gitignore-hashes" 2>/dev/null
 
+# The global init.templateDir setting is intentionally left alone: it may have
+# existed before installation or be shared with other tooling. Only our files
+# in its hooks/ directory are removed.
 set -l templatedir (command git config --global --get init.templateDir 2>/dev/null)
 if test -n "$templatedir"; and test -d "$templatedir/hooks"
     for hook in post-checkout post-merge post-rewrite _refresh.fish
@@ -34,4 +38,6 @@ if test -n "$templatedir"; and test -d "$templatedir/hooks"
     echo "removed hooks from $templatedir/hooks"
 end
 
+# Repo-local hooks installed with --install-hooks-here are deliberately left
+# in place: we cannot tell them apart from hooks the user manages themselves.
 echo "uninstall complete. Restart fish to drop loaded functions."

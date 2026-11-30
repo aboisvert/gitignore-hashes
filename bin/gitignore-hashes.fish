@@ -127,6 +127,8 @@ end
 
 # Return 0 if the bare hex `actual` matches any hashspec's hex part.
 #   gh:hash-matches <actual-hex> <hashspec> [<hashspec> ...]
+# Only the hex is compared: the algorithm prefix is metadata used for display
+# and validation, not part of the identity being checked.
 function gh:hash-matches --argument-names actual
     for hashspec in $argv[2..-1]
         set -l parts (string split -m 1 -- ':' $hashspec)
@@ -232,7 +234,8 @@ function gh:lock-release --argument-names lockdir
     test -n "$lockdir"; and rmdir $lockdir 2>/dev/null
 end
 
-# Emit `exclude` with any generated block removed. Fails on malformed markers.
+# Emit `exclude` with any generated block removed. Fails on malformed markers
+# so an ambiguous file is never silently rewritten (and manual rules lost).
 function gh:strip-block --argument-names exclude
     set -l in_block false
     set -l seen_block false
@@ -265,6 +268,8 @@ function gh:strip-block --argument-names exclude
     return 0
 end
 
+# Lock + write-to-temp + mv is what makes refresh safe under concurrency:
+# readers never see a half-written file, and competing refreshes serialize.
 function gh:write-exclude --argument-names exclude ignorefile
     # A repo initialized from a minimal template may not have .git/info yet.
     mkdir -p (path dirname $exclude)
@@ -322,6 +327,8 @@ function gh:cmd-refresh
 
     set -l root (gh:repo-root)
     set -l manifest (gh:manifest-path $root)
+    # No manifest is a no-op; an *empty* manifest is not: we still rewrite the
+    # exclude block so that previously approved paths stop being hidden.
     test -f $manifest; or return 0
 
     set -l entries (gh:parse-manifest $manifest)
@@ -458,6 +465,8 @@ function gh:cmd-unpin
     set -l manifest (gh:manifest-path $root)
     test -f $manifest; or gh:die "no manifest at $manifest"
 
+    # Filter raw lines rather than round-tripping through gh:parse-manifest:
+    # this preserves comments and any manual edits the user made to the file.
     set -l tmp (mktemp)
     set -l removed 0
     while read -l line
