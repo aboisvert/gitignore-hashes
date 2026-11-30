@@ -1,0 +1,58 @@
+#!/usr/bin/env fish
+#
+# gitignore-hashes pre-commit guard. Blocks committing any path listed in
+# .gitignore-hashes, regardless of whether its current hash is approved.
+# This covers `git add -f` and drifted files that git status shows as ??.
+#
+# Installed into the global git template dir. No-op in repos without a
+# .gitignore-hashes manifest.
+
+set -l manifest (command git rev-parse --show-toplevel 2>/dev/null)
+if test -z "$manifest"
+    exit 0
+end
+set -l manifest "$manifest/.gitignore-hashes"
+if not test -f $manifest
+    exit 0
+end
+
+# Collect manifest paths (first whitespace-separated field of data lines).
+set -l manifest_paths
+while read -l line
+    set -l trimmed (string trim -- $line)
+    if test -z "$trimmed"; or string match -q '#*' $trimmed
+        continue
+    end
+    set -l fields (string split -m 1 -- ' ' $trimmed)
+    if test (count $fields) -ge 1
+        set -a manifest_paths $fields[1]
+    end
+end < $manifest
+
+if test (count $manifest_paths) -eq 0
+    exit 0
+end
+
+# Staged paths (NUL-separated for pathspec safety).
+set -l staged (command git diff --cached --name-only -z)
+set -l blocked
+for path in $staged
+    test -n "$path"; or continue
+    for mp in $manifest_paths
+        if test "$path" = "$mp"
+            set -a blocked $path
+            break
+        end
+    end
+end
+
+if test (count $blocked) -gt 0
+    echo "gitignore-hashes: refusing to commit manifest-listed path(s):" >&2
+    for path in $blocked
+        echo "  $path" >&2
+    end
+    echo "These files are intentionally untracked. Use 'git unpin <path>' to allow committing." >&2
+    exit 1
+end
+
+exit 0

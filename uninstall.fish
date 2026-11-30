@@ -1,0 +1,37 @@
+#!/usr/bin/env fish
+#
+# Uninstall exactly the files installed by install.fish.
+# Restores template pre-commit from its .bak if one was made.
+
+set -l src (path dirname (status filename))
+set -l fndir "$HOME/.config/fish/functions"
+set -l engine_dst "$HOME/.local/share/gitignore-hashes/bin/gitignore-hashes.fish"
+
+for name in git git-pin git-unpin git-hashes-refresh git-hashes-status 'gh:engine-path'
+    if test -e "$fndir/$name.fish"
+        rm -f "$fndir/$name.fish"
+        echo "removed $fndir/$name.fish"
+    end
+end
+if test -e "$engine_dst"
+    rm -f "$engine_dst"
+    echo "removed $engine_dst"
+end
+rmdir "$HOME/.local/share/gitignore-hashes/bin" "$HOME/.local/share/gitignore-hashes" 2>/dev/null
+
+set -l templatedir (command git config --global --get init.templateDir 2>/dev/null)
+if test -n "$templatedir"; and test -d "$templatedir/hooks"
+    for hook in post-checkout post-merge post-rewrite
+        rm -f "$templatedir/hooks/$hook"
+    end
+    set -l pc "$templatedir/hooks/pre-commit"
+    if test -f "$pc.bak"
+        mv -f "$pc.bak" $pc
+        echo "restored $pc from backup"
+    else if test -f $pc
+        rm -f $pc
+    end
+    echo "removed hooks from $templatedir/hooks"
+end
+
+echo "uninstall complete. Restart fish to drop loaded functions."

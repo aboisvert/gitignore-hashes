@@ -1,0 +1,313 @@
+#!/usr/bin/env fish
+#
+# Integration tests for gitignore-hashes. Creates temp repos and exercises the
+# engine end-to-end. Run with:  fish test/run-tests.fish
+#
+# Engine under test defaults to ./bin/gitignore-hashes.fish; override with
+# GITIGNORE_HASHES_ENGINE.
+
+set -l here (path dirname (status filename))
+set -l root (path resolve "$here/..")
+set -l engine "$root/bin/gitignore-hashes.fish"
+if set -q GITIGNORE_HASHES_ENGINE
+    set engine $GITIGNORE_HASHES_ENGINE
+end
+
+set -g pass 0
+set -g fail 0
+
+function ok --argument-names name
+    set -g pass (math $pass + 1)
+    echo "  ok  $name"
+end
+
+function no --argument-names name detail
+    set -g fail (math $fail + 1)
+    echo "FAIL  $name — $detail"
+end
+
+function assert --argument-names name cond detail
+    if test "$cond" = true
+        ok $name
+    else
+        no $name $detail
+    end
+end
+
+# Create a fresh repo in a fresh temp dir; echo its path.
+function newrepo
+    set -l d (mktemp -d)
+    pushd $d >/dev/null
+    command git init -q
+    command git config user.email test@example.com
+    command git config user.name test
+    echo seed > seed.txt
+    command git add seed.txt
+    command git commit -qm init
+    printf '# gitignore-hashes v1\n' > .gitignore-hashes
+    echo $d
+end
+
+function cleanup --argument-names d
+    popd >/dev/null 2>&1
+    rm -rf $d
+end
+
+function hashof --argument-names path
+    command git hash-object --no-filters -- $path 2>/dev/null
+end
+
+function write-entry --argument-names path hashspec
+    echo "$path $hashspec" >> .gitignore-hashes
+end
+
+function hprefix --argument-names hexhash
+    set -l len (string length -- $hexhash)
+    if test $len -eq 64
+        echo "sha256:$hexhash"
+    else
+        echo "sha1:$hexhash"
+    end
+end
+
+echo "Testing engine: $engine"
+echo ""
+
+# ---------------------------------------------------------------------------
+# 1. recognized hash -> ignored; drift -> untracked + stderr report
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo hello > local.yml
+    write-entry local.yml (hprefix (hashof local.yml))
+    fish $engine refresh 2>/dev/null
+    set -l porcelain (command git status --porcelain=v1 | string match -r 'local.yml')
+    assert '1a recognized file is not untracked' (test -z "$porcelain"; and echo true; or echo false) "porcelain: $porcelain"
+    set -l ignored (command git status --porcelain=v1 --ignored=matching | string match -r '^!! local.yml')
+    assert '1b recognized file shows as ignored' (test -n "$ignored"; and echo true; or echo false) "ignored: $ignored"
+
+    echo changed > local.yml
+    set -l driftout (fish $engine refresh 2>&1 1>/dev/null)
+    assert '1c drift reported on stderr' (string match -q '*Unrecognized versions*' $driftout; and echo true; or echo false) "drift: $driftout"
+    set -l porcelain2 (command git status --porcelain=v1 | string match -r '^\?\? local.yml')
+    assert '1d drifted file shows as untracked' (test -n "$porcelain2"; and echo true; or echo false) "porcelain: $porcelain2"
+    set -l stdout (fish $engine refresh 2>/dev/null)
+    assert '1e drift keeps stdout clean' (test -z "$stdout"; and echo true; or echo false) "stdout: $stdout"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 2. two approved hashes both accepted
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo version-one > multi.yml
+    set -l h1 (hprefix (hashof multi.yml))
+    echo version-two > multi.yml
+    set -l h2 (hprefix (hashof multi.yml))
+    write-entry multi.yml $h1
+    write-entry multi.yml $h2
+    fish $engine refresh 2>/dev/null
+    set -l p (command git status --porcelain=v1 | string match -r 'multi.yml')
+    assert '2a second approved version ignored' (test -z "$p"; and echo true; or echo false) "porcelain: $p"
+    echo version-one > multi.yml
+    fish $engine refresh 2>/dev/null
+    set -l p2 (command git status --porcelain=v1 | string match -r 'multi.yml')
+    assert '2b first approved version ignored' (test -z "$p2"; and echo true; or echo false) "porcelain: $p2"
+    echo version-three > multi.yml
+    fish $engine refresh 2>/dev/null
+    set -l p3 (command git status --porcelain=v1 | string match -r '^\?\? multi.yml')
+    assert '2c unknown version untracked' (test -n "$p3"; and echo true; or echo false) "porcelain: $p3"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 3. commit safety: add -A respects excludes; add -f blocked by pre-commit
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo hello > guarded.yml
+    write-entry guarded.yml (hprefix (hashof guarded.yml))
+    fish $engine refresh 2>/dev/null
+    command git add -A
+    set -l staged (command git diff --cached --name-only)
+    assert '3a add -A does not stage ignored file' (not string match -q 'guarded.yml' $staged; and echo true; or echo false) "staged: $staged"
+    command git reset -q
+    echo drift > guarded.yml
+    fish $engine refresh 2>/dev/null
+    command git add -f guarded.yml
+    set -l pc "$root/templates/hooks/pre-commit"
+    set -l commitout (fish $pc 2>&1)
+    set -l commitrc $status
+    assert '3b pre-commit rejects listed path' (test $commitrc -ne 0; and echo true; or echo false) "rc=$commitrc out=$commitout"
+    assert '3c pre-commit names the path' (string match -q '*guarded.yml*' $commitout; and echo true; or echo false) "out=$commitout"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 4. worktree: git shares info/exclude via --git-common-dir; the engine must
+#    resolve the path with `git rev-parse --git-path` so it works from a
+#    linked worktree at all (hardcoded .git/info/exclude would break).
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    set -l wt (path dirname $d)/wt-(path basename $d)
+    command git worktree add -q $wt 2>/dev/null
+    if test $status -eq 0
+        pushd $wt >/dev/null
+        # Worktree does not share the uncommitted manifest; copy it in.
+        cp "$d/.gitignore-hashes" .gitignore-hashes
+        echo hello > wtlocal.yml
+        write-entry wtlocal.yml (hprefix (hashof wtlocal.yml))
+        fish $engine refresh 2>/dev/null
+        set -l resolved_exclude (command git rev-parse --git-path info/exclude)
+        assert '4a worktree refresh resolves shared exclude' (grep -q 'wtlocal.yml' $resolved_exclude 2>/dev/null; and echo true; or echo false) "exclude=$resolved_exclude"
+        set -l p (command git status --porcelain=v1 | string match -r 'wtlocal.yml')
+        assert '4b worktree file ignored' (test -z "$p"; and echo true; or echo false) "porcelain=$p"
+        popd >/dev/null
+    else
+        no '4 worktree setup' 'could not create worktree'
+    end
+    cleanup $d
+    rm -rf $wt
+end
+
+# ---------------------------------------------------------------------------
+# 5. manual info/exclude lines survive refresh
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo 'my-manual-rule' >> .git/info/exclude
+    echo hello > keep.yml
+    write-entry keep.yml (hprefix (hashof keep.yml))
+    fish $engine refresh 2>/dev/null
+    assert '5a manual line preserved' (grep -q 'my-manual-rule' .git/info/exclude; and echo true; or echo false) 'exclude lost manual line'
+    assert '5b generated block present' (grep -q 'gitignore-hashes (generated' .git/info/exclude; and echo true; or echo false) 'no block'
+    # idempotency: refresh again, block must not duplicate
+    fish $engine refresh 2>/dev/null
+    set -l markers (grep -c 'BLOCK_BEGIN_MARKER' .git/info/exclude 2>/dev/null)
+    set -l begins (grep -c '^# >>> gitignore-hashes' .git/info/exclude 2>/dev/null)
+    assert '5c block not duplicated' (test "$begins" -eq 1; and echo true; or echo false) "begins=$begins"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 6. tracked path refused by pin and by refresh validation
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo trackeddata > tracked.yml
+    command git add tracked.yml
+    command git commit -qm tracked
+    set -l pinout (fish $engine pin tracked.yml 2>&1)
+    set -l pinrc $status
+    assert '6a pin refuses tracked path' (test $pinrc -ne 0; and echo true; or echo false) "rc=$pinrc out=$pinout"
+    # put a tracked path in the manifest manually; refresh should refuse
+    echo 'tracked.yml sha1:0000000000000000000000000000000000000000' >> .gitignore-hashes
+    set -l refreshout (fish $engine refresh 2>&1)
+    set -l refrc $status
+    assert '6b refresh rejects tracked path' (test $refrc -ne 0; and echo true; or echo false) "rc=$refrc out=$refreshout"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 7. --no-filters: clean filter does not change hash
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    printf '*.yml filter=upper\n' > .gitattributes
+    command git config filter.upper.clean 'tr a-z A-Z'
+    echo hello > filtered.yml
+    set -l h_raw (command git hash-object --no-filters -- filtered.yml)
+    set -l h_filtered (command git hash-object -- filtered.yml)
+    assert '7a clean filter changes default hash' (test "$h_raw" != "$h_filtered"; and echo true; or echo false) "raw=$h_raw filtered=$h_filtered"
+    write-entry filtered.yml (hprefix $h_raw)
+    fish $engine refresh 2>/dev/null
+    set -l p (command git status --porcelain=v1 | string match -r 'filtered.yml')
+    assert '7b no-filters hash accepted' (test -z "$p"; and echo true; or echo false) "porcelain=$p"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 8. malformed manifest -> error, no exclude write
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo 'not-a-valid-line' >> .gitignore-hashes
+    set -l before (cat .git/info/exclude)
+    set -l out (fish $engine refresh 2>&1)
+    set -l rc $status
+    assert '8a malformed manifest fails' (test $rc -ne 0; and echo true; or echo false) "rc=$rc out=$out"
+    set -l after (cat .git/info/exclude)
+    assert '8b exclude unchanged on error' (test "$before" = "$after"; and echo true; or echo false) 'exclude was modified'
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 9. concurrent refresh does not corrupt block
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo hello > concurrent.yml
+    write-entry concurrent.yml (hprefix (hashof concurrent.yml))
+    fish $engine refresh 2>/dev/null
+    for i in (seq 1 8)
+        fish $engine refresh 2>/dev/null &
+    end
+    wait
+    set -l begins (grep -c '^# >>> gitignore-hashes' .git/info/exclude 2>/dev/null)
+    set -l ends (grep -c '^# <<< gitignore-hashes' .git/info/exclude 2>/dev/null)
+    assert '9a single block after concurrent refresh' (test "$begins" -eq 1 -a "$ends" -eq 1; and echo true; or echo false) "begins=$begins ends=$ends"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 10. symlink hashes to link target
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    printf 'target-content\n' > target
+    ln -s target symlink.yml
+    set -l h (hprefix (hashof symlink.yml))
+    write-entry symlink.yml $h
+    fish $engine refresh 2>/dev/null
+    set -l p (command git status --porcelain=v1 | string match -r 'symlink.yml')
+    assert '10a symlink accepted by target hash' (test -z "$p"; and echo true; or echo false) "porcelain=$p"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 11. pin / unpin
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo pinned > pinned.yml
+    set -l out (fish $engine pin pinned.yml 2>&1)
+    assert '11a pin adds entry' (grep -q '^pinned.yml sha' .gitignore-hashes; and echo true; or echo false) "out=$out manifest="$(cat .gitignore-hashes)
+    set -l p (command git status --porcelain=v1 | string match -r 'pinned.yml')
+    assert '11b pinned file ignored' (test -z "$p"; and echo true; or echo false) "porcelain=$p"
+    fish $engine unpin pinned.yml 2>/dev/null
+    assert '11c unpin removes entry' (not grep -q '^pinned.yml' .gitignore-hashes; and echo true; or echo false) 'entry remained'
+    set -l p2 (command git status --porcelain=v1 | string match -r '^\?\? pinned.yml')
+    assert '11d unpinned file reappears' (test -n "$p2"; and echo true; or echo false) "porcelain=$p2"
+    cleanup $d
+end
+
+# ---------------------------------------------------------------------------
+# 12. hash prefix validation (sha256 length, bad hex)
+# ---------------------------------------------------------------------------
+begin
+    set -l d (newrepo)
+    echo 'bad.yml sha256:nothex' >> .gitignore-hashes
+    set -l out (fish $engine refresh 2>&1)
+    set -l rc $status
+    assert '12a bad sha256 rejected' (test $rc -ne 0; and string match -q '*invalid sha256*' $out; and echo true; or echo false) "rc=$rc out=$out"
+    cleanup $d
+end
+
+echo ""
+echo "Results: $pass passed, $fail failed"
+if test $fail -gt 0
+    exit 1
+end
+exit 0

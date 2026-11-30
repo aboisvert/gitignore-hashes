@@ -1,0 +1,116 @@
+#!/usr/bin/env fish
+#
+# Global installer for gitignore-hashes.
+#
+#   fish install.fish [--force] [--install-hooks-here]
+#
+# --force                 overwrite existing installed files
+# --install-hooks-here    also install hooks into the current repo's .git/hooks
+#
+# Installs:
+#   engine  -> ~/.local/share/gitignore-hashes/bin/gitignore-hashes.fish
+#   fish fn -> ~/.config/fish/functions/{git,git-pin,git-unpin,
+#              git-hashes-refresh,git-hashes-status,gh:engine-path}.fish
+#   hooks   -> <global git template dir>/hooks/{pre-commit,post-checkout,
+#              post-merge,post-rewrite}
+#
+# It never sets core.hooksPath globally (that would clobber other hooks).
+
+set -l force false
+set -l hooks_here false
+set -l src (path dirname (status filename))
+for arg in $argv
+    switch $arg
+        case --force
+            set force true
+        case --install-hooks-here
+            set hooks_here true
+        case '*'
+            echo "install: unknown option: $arg" >&2
+            exit 1
+    end
+end
+
+function gh:install-copy --argument-names from to label
+    if test -e $to; and test "$force" != true
+        echo "install: $label already exists at $to (use --force to overwrite)" >&2
+        return 1
+    end
+    mkdir -p (path dirname $to)
+    cp $from $to
+    chmod +x $to
+    echo "installed $label -> $to"
+end
+
+# 1. Engine
+set -l engine_dst "$HOME/.local/share/gitignore-hashes/bin/gitignore-hashes.fish"
+gh:install-copy "$src/bin/gitignore-hashes.fish" "$engine_dst" 'engine'
+or exit 1
+
+# 2. Fish functions. gh:engine-path needs its own autoloadable file.
+set -l fndir "$HOME/.config/fish/functions"
+mkdir -p $fndir
+for name in git git-pin git-unpin git-hashes-refresh git-hashes-status
+    gh:install-copy "$src/fish/functions/$name.fish" "$fndir/$name.fish" "function $name"
+    or exit 1
+end
+
+echo "function gh:engine-path" > "$fndir/gh:engine-path.fish"
+echo "    echo '$engine_dst'" >> "$fndir/gh:engine-path.fish"
+echo "end" >> "$fndir/gh:engine-path.fish"
+echo "installed function gh:engine-path -> $fndir/gh:engine-path.fish"
+
+# 3. Hooks into the global template dir.
+set -l templatedir (command git config --global --get init.templateDir 2>/dev/null)
+if test -z "$templatedir"
+    set templatedir "$HOME/.git-template"
+    command git config --global init.templateDir "$templatedir"
+    echo "configured global init.templateDir = $templatedir"
+end
+set -l hookdir "$templatedir/hooks"
+mkdir -p $hookdir
+for hook in post-checkout post-merge post-rewrite
+    gh:install-copy "$src/templates/hooks/$hook" "$hookdir/$hook" "hook $hook"
+    or exit 1
+end
+
+# pre-commit may already exist in the template: chain rather than replace.
+set -l pc "$hookdir/pre-commit"
+if test -e $pc; and test "$force" != true
+    # If it is not already ours, append a call to our guard.
+    if not grep -q 'gitignore-hashes' $pc
+        cp $pc "$pc.bak"
+        echo '' >> $pc
+        echo "$src/templates/hooks/pre-commit" >> $pc
+        echo "chained pre-commit guard after existing hook (backup: $pc.bak)"
+    end
+else
+    gh:install-copy "$src/templates/hooks/pre-commit" $pc 'hook pre-commit'
+    or exit 1
+end
+
+# 4. Optional: install hooks into current repo, chaining existing ones.
+if test "$hooks_here" = true
+    set -l repo (command git rev-parse --git-dir 2>/dev/null)
+    if test -z "$repo"
+        echo "install: --install-hooks-here requires being inside a git repo" >&2
+    else
+        set -l repo_hooks "$repo/hooks"
+        mkdir -p $repo_hooks
+        for hook in post-checkout post-merge post-rewrite
+            gh:install-copy "$src/templates/hooks/$hook" "$repo_hooks/$hook" "repo hook $hook"
+            or true
+        end
+        set -l rpc "$repo_hooks/pre-commit"
+        if test -e $rpc; and not grep -q 'gitignore-hashes' $rpc
+            cp $rpc "$rpc.bak"
+            echo '' >> $rpc
+            echo "$pc" >> $rpc
+            echo "chained repo pre-commit guard (backup: $rpc.bak)"
+        else if not test -e $rpc
+            gh:install-copy "$pc" $rpc 'repo hook pre-commit'
+        end
+    end
+end
+
+echo "install complete. Restart fish (or run: source $fndir/git.fish) and run 'git hashes install-check'."
