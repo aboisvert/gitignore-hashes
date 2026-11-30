@@ -1,3 +1,4 @@
 # gitignore-hashes v1
 # Example (uncomment and adjust; hashes verified with: git hash-object --no-filters -- <path>)
 # config/local.yml sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+test/foo sha1:257cc5642cb1a054f08cc83f2d943e56fd3ebe99
