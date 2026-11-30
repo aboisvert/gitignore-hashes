@@ -32,7 +32,7 @@ for arg in $argv
     end
 end
 
-function gh:install-copy --argument-names from to label
+function gh:install-copy --argument-names from to label force
     if test -e $to; and test "$force" != true
         echo "install: $label already exists at $to (use --force to overwrite)" >&2
         return 1
@@ -45,7 +45,7 @@ end
 
 # Create a symlink at $to pointing at $from. An existing symlink to the same
 # target is left alone; anything else requires --force, matching install-copy.
-function gh:install-link --argument-names from to label
+function gh:install-link --argument-names from to label force
     if test -L $to
         if test (path resolve $to) = (path resolve $from)
             echo "$label already installed at $to"
@@ -66,12 +66,12 @@ end
 
 # 1. Engine
 set -l engine_dst "$HOME/.local/share/gitignore-hashes/bin/gitignore-hashes.fish"
-gh:install-copy "$src/bin/gitignore-hashes.fish" "$engine_dst" 'engine'
+gh:install-copy "$src/bin/gitignore-hashes.fish" "$engine_dst" 'engine' $force
 or exit 1
 
 # 1b. Convenience symlink on PATH.
 set -l bin_link "$HOME/.local/bin/gitignore-hashes"
-gh:install-link "$engine_dst" "$bin_link" 'symlink'
+gh:install-link "$engine_dst" "$bin_link" 'symlink' $force
 or exit 1
 
 # 2. Fish functions (including the shared resolver and runner).
@@ -79,7 +79,7 @@ set -l fndir "$HOME/.config/fish/functions"
 mkdir -p $fndir
 for name in git git-pin git-unpin git-hashes-refresh git-hashes-status \
         'gh:engine-path' 'gh:run-engine'
-    gh:install-copy "$src/fish/functions/$name.fish" "$fndir/$name.fish" "function $name"
+    gh:install-copy "$src/fish/functions/$name.fish" "$fndir/$name.fish" "function $name" $force
     or exit 1
 end
 
@@ -92,10 +92,10 @@ if test -z "$templatedir"
 end
 set -l hookdir "$templatedir/hooks"
 mkdir -p $hookdir
-gh:install-copy "$src/templates/hooks/_refresh.fish" "$hookdir/_refresh.fish" 'hook _refresh.fish'
+gh:install-copy "$src/templates/hooks/_refresh.fish" "$hookdir/_refresh.fish" 'hook _refresh.fish' $force
 or exit 1
 for hook in post-checkout post-merge post-rewrite
-    gh:install-copy "$src/templates/hooks/$hook" "$hookdir/$hook" "hook $hook"
+    gh:install-copy "$src/templates/hooks/$hook" "$hookdir/$hook" "hook $hook" $force
     or exit 1
 end
 
@@ -113,7 +113,7 @@ if test -e $pc; and test "$force" != true
         echo "chained pre-commit guard after existing hook (backup: $pc.bak)"
     end
 else
-    gh:install-copy "$src/templates/hooks/pre-commit" $pc 'hook pre-commit'
+    gh:install-copy "$src/templates/hooks/pre-commit" $pc 'hook pre-commit' $force
     or exit 1
 end
 
@@ -130,7 +130,7 @@ if test "$hooks_here" = true
         for hook in post-checkout post-merge post-rewrite
             # Best effort: a repo hook we cannot overwrite must not abort the
             # rest of the installation.
-            gh:install-copy "$src/templates/hooks/$hook" "$repo_hooks/$hook" "repo hook $hook"
+            gh:install-copy "$src/templates/hooks/$hook" "$repo_hooks/$hook" "repo hook $hook" $force
             or true
         end
         set -l rpc "$repo_hooks/pre-commit"
@@ -140,7 +140,7 @@ if test "$hooks_here" = true
             echo "$pc" >> $rpc
             echo "chained repo pre-commit guard (backup: $rpc.bak)"
         else if not test -e $rpc
-            gh:install-copy "$pc" $rpc 'repo hook pre-commit'
+            gh:install-copy "$pc" $rpc 'repo hook pre-commit' $force
         end
     end
 end
